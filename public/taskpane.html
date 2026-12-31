@@ -349,6 +349,8 @@ let meetingTitle = '';
 let meetingDate = '';
 let meetingStart = ''; // exact ISO start/end, used to match one specific occurrence
 let meetingEnd = '';
+let seriesId = null; // set only for an occurrence of a recurring meeting
+let carriedFrom = []; // items already carried into this meeting, so deleted ones stay deleted
 let currentColor = 'yellow';
 let saveTimer = null;
 let moreOpen = false;
@@ -604,7 +606,7 @@ function getAllNotes() { try { return JSON.parse(localStorage.getItem(STORE) || 
 function saveLocal() {
   if (!meetingKey) return;
   const all = getAllNotes();
-  all[meetingKey] = { html: document.getElementById('editor').innerHTML, color: currentColor, actions: localActions, title: meetingTitle, date: meetingDate, updated: new Date().toISOString() };
+  all[meetingKey] = { html: document.getElementById('editor').innerHTML, color: currentColor, actions: localActions, title: meetingTitle, date: meetingDate, start: meetingStart, seriesId, carriedFrom, updated: new Date().toISOString() };
   localStorage.setItem(STORE, JSON.stringify(all));
   document.getElementById('saveStatus').textContent = 'saved ✓';
   document.getElementById('saveStatus').className = 'save-status saved';
@@ -616,6 +618,7 @@ function loadLocal() {
     document.getElementById('editor').innerHTML = note.html || '';
     currentColor = note.color || 'yellow';
     localActions = note.actions || [];
+    carriedFrom = note.carriedFrom || [];
   } else {
     // No saved note for this meeting — explicitly clear the editor rather
     // than leaving whatever's currently in the DOM. Outlook classic doesn't
@@ -625,12 +628,37 @@ function loadLocal() {
     document.getElementById('editor').innerHTML = '';
     currentColor = 'yellow';
     localActions = [];
+    carriedFrom = [];
     if (!localStorage.getItem(FRE_KEY)) {
       document.getElementById('freTip').style.display = 'block';
     }
   }
+  carryOverActions();
   applyTheme(currentColor);
   renderActions();
+}
+
+// Recurring meetings: bring unchecked items forward from the most recent
+// earlier occurrence. Past meetings are left as they were.
+function carryOverActions() {
+  const start = new Date(meetingStart);
+  if (!seriesId || isNaN(start) || start < new Date().setHours(0, 0, 0, 0)) return;
+
+  const previous = Object.entries(getAllNotes())
+    .filter(([key, n]) => key !== meetingKey && (n.seriesId ? n.seriesId === seriesId : n.title === meetingTitle))
+    .map(([, n]) => ({ note: n, time: new Date(n.start || n.date).getTime() }))
+    .filter(p => p.time < start.getTime())
+    .sort((a, b) => b.time - a.time)[0];
+  if (!previous) return;
+
+  const items = (previous.note.actions || []).filter(a =>
+    !a.done && !carriedFrom.includes(a.text) && !localActions.some(b => b.text === a.text));
+  if (!items.length) return;
+  items.forEach(a => {
+    localActions.push({ text: a.text, done: false, source: 'carried', from: a.from || previous.note.date });
+    carriedFrom.push(a.text);
+  });
+  saveLocal();
 }
 function onType() { document.getElementById('saveStatus').textContent = '…'; clearTimeout(saveTimer); saveTimer = setTimeout(saveLocal, 900); }
 function clearNote() { document.getElementById('editor').innerHTML = ''; if (meetingKey) saveLocal(); }
@@ -703,7 +731,7 @@ function renderActions() {
     const tw = document.createElement('div'); tw.className = 'atw';
     const txt = document.createElement('div'); txt.className = 'atxt' + (a.done ? ' dn' : ''); txt.textContent = a.text;
     const src = document.createElement('span'); src.className = 'asrc ' + (a.source === 'fireflies' ? 'ff' : 'manual');
-    src.textContent = a.source === 'fireflies' ? '🔥 Fireflies' : 'manual';
+    src.textContent = a.source === 'fireflies' ? '🔥 Fireflies' : a.source === 'carried' ? `from ${a.from}` : 'manual';
     tw.appendChild(txt); tw.appendChild(src);
     const del = document.createElement('span'); del.className = 'adel'; del.textContent = '✕';
     del.onclick = () => { localActions.splice(i, 1); renderActions(); updateAC(); saveLocal(); };
@@ -917,6 +945,7 @@ function initMeeting(item) {
   meetingKey = null;
   meetingStart = '';
   meetingEnd = '';
+  seriesId = item.seriesId || null;
   const getSubject = (cb) => {
     if (item.subject && typeof item.subject.getAsync === 'function') {
       item.subject.getAsync(r => {
