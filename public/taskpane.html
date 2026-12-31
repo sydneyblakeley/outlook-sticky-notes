@@ -179,7 +179,6 @@
     <div class="plan-features">
       ✓ Everything in Pro<br>
       ✓ Fireflies action item auto-import<br>
-      ✓ Otter.ai &amp; Fathom integration<br>
       ✓ Send Recap auto-populated from notes
     </div>
     <div class="plan-btns">
@@ -674,6 +673,9 @@ async function loadFireflies() {
       ffData = data;
       banner.className = 'ff-banner none';
       banner.textContent = '🔥 Meeting found in Fireflies — no action items assigned to you';
+    } else if (data.reason === 'needs_notetaker') {
+      banner.className = 'ff-banner none';
+      banner.textContent = 'Fireflies import is part of Pro + Notetaker. To upgrade, email stickynotes.help@outlook.com';
     } else {
       banner.className = 'ff-banner none';
       banner.textContent = 'Add action items manually or connect Fireflies to auto-import';

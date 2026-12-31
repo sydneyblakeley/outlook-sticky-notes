@@ -18,16 +18,21 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <div class="last-updated">Last updated: April 2026</div>
+  <div class="last-updated">Last updated: December 31, 2026</div>
 
   <p>Sticky Notes for Outlook ("we", "our", or "us") is committed to protecting your privacy. This policy explains what data we collect, how we use it, and your rights.</p>
 
   <h2>What data we collect</h2>
   <ul>
-    <li><strong>Microsoft account information</strong> — your name and email address, used to identify your account</li>
-    <li><strong>Meeting notes</strong> — the text you type into your sticky notes, stored securely and associated with your account</li>
-    <li><strong>Action items</strong> — action items you add manually or that are imported from connected notetaker services</li>
-    <li><strong>Meeting metadata</strong> — meeting titles and dates, used to associate your notes with the correct calendar event</li>
+    <li><strong>Microsoft account information</strong> — your name, email address and Microsoft account ID, collected when you sign in and used to identify your account</li>
+    <li><strong>Subscription information</strong> — your trial start date, plan, subscription status and Stripe customer ID</li>
+    <li><strong>Fireflies.ai API key</strong> — only if you choose to connect Fireflies.ai</li>
+    <li><strong>Meeting title and time</strong> — sent to our server when you are signed in and open a meeting, to find the matching Fireflies.ai recording. We do not save these to our database, but they may appear temporarily in our hosting provider's logs</li>
+  </ul>
+
+  <h2>What stays on your device</h2>
+  <ul>
+    <li><strong>Meeting notes and action items</strong> — the notes you type, and action items you add or import, are saved in Outlook's local storage on your computer, along with the meeting title and date. We do not store them on our servers and they do not sync between devices</li>
   </ul>
 
   <h2>What we do NOT collect</h2>
@@ -41,26 +46,24 @@
   <h2>How we use your data</h2>
   <ul>
     <li>To display your notes when you open a calendar event</li>
-    <li>To sync your notes across devices</li>
     <li>To provide the action item and meeting recap features</li>
     <li>To manage your subscription status</li>
   </ul>
 
   <h2>Third party services</h2>
-  <p>If you connect a notetaker integration (such as Fireflies.ai or Otter.ai), we retrieve your action items from that service using your API credentials. We do not store your notetaker credentials — they are stored securely as environment variables and never exposed.</p>
+  <p>If you connect Fireflies.ai, we store your API key in our database and use it only to retrieve your meeting summaries, attendees and action items from Fireflies.ai. These pass through our server to your add-in and are not saved to our database. Your key is never shown again after you save it.</p>
   <p>Payments are processed by Stripe. We do not store your payment card details.</p>
 
   <h2>Data storage</h2>
-  <p>Your notes and account data are stored in a secured database hosted on Supabase (AWS infrastructure). Data is encrypted at rest and in transit.</p>
+  <p>Your notes stay in local storage on your computer. Clearing that storage can permanently delete them, so keep a separate copy of anything important. Your account information, subscription information and Fireflies.ai API key are stored in a secured database hosted on Supabase (AWS infrastructure). That data is encrypted at rest and in transit. Our server is hosted by Vercel.</p>
 
   <h2>Data retention</h2>
-  <p>Your data is retained for as long as you have an active account. You may request deletion of your data at any time by contacting us at the email below.</p>
+  <p>Your account data is retained for as long as you have an active account. You may request its deletion at any time by contacting us at the email below. Because your notes are only on your computer, we cannot access, delete or recover them for you.</p>
 
   <h2>Your rights</h2>
   <ul>
-    <li>Access your data at any time</li>
+    <li>Request a copy of the account data we hold about you</li>
     <li>Request deletion of your account and all associated data</li>
-    <li>Export your notes</li>
   </ul>
 
   <h2>Contact</h2>

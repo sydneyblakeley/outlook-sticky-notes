@@ -1,6 +1,7 @@
 // api/fireflies.js
 const { createClient } = require('@supabase/supabase-js');
 const { requireSession } = require('./_auth');
+const { getAccess, ACCESS_FIELDS } = require('./_access');
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
@@ -173,11 +174,17 @@ module.exports = async function handler(req, res) {
     // Everyone, including the owner, uses the key saved on their own account.
     const { data: userData, error: userError } = await supabase
       .from('users')
-      .select('fireflies_api_key')
+      .select(`fireflies_api_key, ${ACCESS_FIELDS}`)
       .eq('id', user.user_id)
       .maybeSingle();
     if (userError) throw userError;
-    const apiKey = userData?.fireflies_api_key;
+    if (!userData) return res.status(401).json({ error: 'Unauthorized' });
+
+    // Fireflies import is part of Pro + Notetaker and the free trial.
+    if (getAccess(userData).tier !== 'pro_notetaker') {
+      return res.status(200).json({ found: false, reason: 'needs_notetaker' });
+    }
+    const apiKey = userData.fireflies_api_key;
 
     // No API key = no Fireflies connected
     if (!apiKey) {
