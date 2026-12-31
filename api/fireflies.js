@@ -1,31 +1,11 @@
 // api/fireflies.js
 const { createClient } = require('@supabase/supabase-js');
-const jwt = require('jsonwebtoken');
+const { requireSession } = require('./_auth');
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_KEY
 );
-
-// Only accounts that have szindroski's Fireflies key in the env var
-const FREE_EMAILS = [
-  'szindroski@maverixhealth.com'
-];
-
-function verifyToken(req) {
-  const auth = req.headers.authorization;
-  if (!auth || !auth.startsWith('Bearer ')) throw new Error('No token');
-  const token = auth.split(' ')[1];
-  try {
-    return jwt.verify(token, process.env.JWT_SECRET);
-  } catch(e) {
-    try {
-      return JSON.parse(atob(token));
-    } catch(e2) {
-      throw new Error('Invalid token');
-    }
-  }
-}
 
 function stripTimestamps(text) {
   if (!text) return '';
@@ -178,7 +158,7 @@ module.exports = async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   let user;
-  try { user = verifyToken(req); } catch { return res.status(401).json({ error: 'Unauthorized' }); }
+  try { user = requireSession(req); } catch { return res.status(401).json({ error: 'Unauthorized' }); }
 
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
 
@@ -190,27 +170,14 @@ module.exports = async function handler(req, res) {
   if (!window) return res.status(200).json({ found: false, reason: 'no_start_time' });
 
   try {
-    const email = (user.email || '').toLowerCase();
-    const isFreeAccount = FREE_EMAILS.some(e => e.toLowerCase() === email);
-
-
-    // Look up user's own Fireflies API key from Supabase
-    let userApiKey = null;
-    if (!isFreeAccount) {
-      const { data: userData, error: userError } = await supabase
-        .from('users')
-        .select('fireflies_api_key')
-        .eq('email', email)
-        .single();
-        // Only use key if record exists and key is set
-      if (!userError && userData?.fireflies_api_key) {
-        userApiKey = userData.fireflies_api_key;
-      }
-    }
-
-    // Determine which API key to use
-    const apiKey = isFreeAccount ? process.env.FIREFLIES_API_KEY : userApiKey;
-
+    // Everyone, including the owner, uses the key saved on their own account.
+    const { data: userData, error: userError } = await supabase
+      .from('users')
+      .select('fireflies_api_key')
+      .eq('id', user.user_id)
+      .maybeSingle();
+    if (userError) throw userError;
+    const apiKey = userData?.fireflies_api_key;
 
     // No API key = no Fireflies connected
     if (!apiKey) {

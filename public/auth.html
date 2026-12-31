@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Sign in - Sticky Notes for Outlook</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <style>
+    body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f0ede6;color:#1e4d78;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;padding:24px;text-align:center;font-size:14px;box-sizing:border-box}
+  </style>
+</head>
+<body>
+<div id="msg">Connecting to Microsoft…</div>
+<script>
+// Opened by the task pane in an Office dialog. Sends the user to Microsoft
+// (authorization code flow with PKCE), then trades the result for a session.
+const CLIENT_ID = '8401ba40-4f2d-4214-8357-8d68d112c9a5';
+const AUTHORITY = 'https://login.microsoftonline.com/common/oauth2/v2.0';
+const REDIRECT_URI = location.origin + '/auth.html';
+const SCOPE = 'openid profile email';
+
+const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const random = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
+const show = text => { document.getElementById('msg').textContent = text; };
+
+async function startSignIn() {
+  const flow = { state: random(), nonce: random(), verifier: random() };
+  sessionStorage.setItem('sn_auth', JSON.stringify(flow));
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(flow.verifier));
+  location.replace(AUTHORITY + '/authorize?' + new URLSearchParams({
+    client_id: CLIENT_ID,
+    response_type: 'code',
+    response_mode: 'fragment',
+    redirect_uri: REDIRECT_URI,
+    scope: SCOPE,
+    state: flow.state,
+    nonce: flow.nonce,
+    code_challenge: b64url(new Uint8Array(hash)),
+    code_challenge_method: 'S256',
+    prompt: 'select_account'
+  }));
+}
+
+async function finishSignIn(result) {
+  const flow = JSON.parse(sessionStorage.getItem('sn_auth') || 'null');
+  sessionStorage.removeItem('sn_auth');
+  if (!flow || result.get('state') !== flow.state) throw new Error('Sign-in expired. Close this window and try again.');
+  if (result.get('error')) throw new Error(result.get('error_description') || result.get('error'));
+
+  const res = await fetch(AUTHORITY + '/token', {
+    method: 'POST',
+    body: new URLSearchParams({
+      client_id: CLIENT_ID,
+      grant_type: 'authorization_code',
+      code: result.get('code'),
+      redirect_uri: REDIRECT_URI,
+      code_verifier: flow.verifier,
+      scope: SCOPE
+    })
+  });
+  const tokens = await res.json();
+  if (!tokens.id_token) throw new Error(tokens.error_description || 'Microsoft did not return a sign-in token.');
+
+  const part = tokens.id_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+  if (JSON.parse(atob(part)).nonce !== flow.nonce) throw new Error('Sign-in could not be verified. Please try again.');
+  return tokens.id_token;
+}
+
+const result = new URLSearchParams(location.hash.slice(1));
+const returning = result.has('code') || result.has('error');
+// The code is single-use; take it out of the address bar straight away.
+if (returning) history.replaceState(null, '', REDIRECT_URI);
+
+Office.onReady(async () => {
+  try {
+    if (!returning) return await startSignIn();
+    show('Signing you in…');
+    const idToken = await finishSignIn(result);
+    Office.context.ui.messageParent(JSON.stringify({ type: 'sn-signin', idToken }));
+    show('Signed in. You can close this window.');
+  } catch (e) {
+    show(e.message || 'Sign-in failed. Close this window and try again.');
+  }
+});
+</script>
+</body>
+</html>

@@ -169,8 +169,8 @@
       ✓ Send Recap email drafts
     </div>
     <div class="plan-btns">
-      <button class="plan-btn monthly" onclick="openLink('https://buy.stripe.com/14AfZ90Xogqo57s6dAgrS00')">$4 / month</button>
-      <button class="plan-btn annual" onclick="openLink('https://buy.stripe.com/28E6ozcG60rq6bw8lIgrS03')">$40 / year</button>
+      <button class="plan-btn monthly" onclick="subscribe('https://buy.stripe.com/14AfZ90Xogqo57s6dAgrS00')">$4 / month</button>
+      <button class="plan-btn annual" onclick="subscribe('https://buy.stripe.com/28E6ozcG60rq6bw8lIgrS03')">$40 / year</button>
     </div>
   </div>
   <div class="plan-card" style="border-color:#6c3483">
@@ -183,10 +183,12 @@
       ✓ Send Recap auto-populated from notes
     </div>
     <div class="plan-btns">
-      <button class="plan-btn monthly" style="background:#6c3483" onclick="openLink('https://buy.stripe.com/eVq3cndKafmk57s8lIgrS02')">$7 / month</button>
-      <button class="plan-btn annual" style="border-color:#6c3483;color:#6c3483" onclick="openLink('https://buy.stripe.com/eVqfZ99tUgqoczU45sgrS01')">$70 / year</button>
+      <button class="plan-btn monthly" style="background:#6c3483" onclick="subscribe('https://buy.stripe.com/eVq3cndKafmk57s8lIgrS02')">$7 / month</button>
+      <button class="plan-btn annual" style="border-color:#6c3483;color:#6c3483" onclick="subscribe('https://buy.stripe.com/eVqfZ99tUgqoczU45sgrS01')">$70 / year</button>
     </div>
   </div>
+  <div class="settings-status err" id="paywallStatus" style="display:none"></div>
+  <button class="plan-btn annual" style="flex:none" onclick="signInFromPaywall()">Already subscribed? Sign in</button>
   <div class="cancel-note">Questions? <a href="mailto:stickynotes.help@outlook.com" style="color:#888">stickynotes.help@outlook.com</a> · <a href="https://outlook-sticky-notes.vercel.app/terms.html" target="_blank" style="color:#888">Terms</a> · <a href="https://outlook-sticky-notes.vercel.app/privacy.html" target="_blank" style="color:#888">Privacy</a></div>
 </div>
 
@@ -367,6 +369,93 @@ const CT = {
 };
 
 function openLink(url) { window.open(url, '_blank'); }
+
+// ── Microsoft sign-in ─────────────────────────────────────────────────────────
+// The server only accepts sessions it issued after checking a Microsoft
+// sign-in. Stored per mailbox so accounts on one computer stay separate.
+let currentUserId = null;
+let signInPending = null;
+const sessionKey = () => 'sn_session_' + currentUserEmail.toLowerCase();
+function getSession() { try { return localStorage.getItem(sessionKey()); } catch { return null; } }
+function setSession(token) { try { localStorage.setItem(sessionKey(), token); } catch {} }
+function clearSession() { try { localStorage.removeItem(sessionKey()); } catch {} currentUserId = null; }
+
+// Every server call goes through here. Throws 'signed-out' if there is no
+// valid session.
+async function apiFetch(path, options = {}) {
+  const session = getSession();
+  if (!session) throw new Error('signed-out');
+  const res = await fetch(API + path, { ...options, headers: { ...options.headers, 'Authorization': `Bearer ${session}` } });
+  if (res.status === 401) { clearSession(); throw new Error('signed-out'); }
+  return res;
+}
+
+function getMicrosoftToken() {
+  return new Promise((resolve, reject) => {
+    Office.context.ui.displayDialogAsync(API + '/auth.html', { height: 65, width: 35 }, (opened) => {
+      if (opened.status !== Office.AsyncResultStatus.Succeeded) { reject(new Error('dialog')); return; }
+      const dialog = opened.value;
+      dialog.addEventHandler(Office.EventType.DialogMessageReceived, (arg) => {
+        let msg = null;
+        try { msg = JSON.parse(arg.message); } catch {}
+        if (!msg || msg.type !== 'sn-signin') return;
+        dialog.close();
+        resolve(msg.idToken);
+      });
+      dialog.addEventHandler(Office.EventType.DialogEventReceived, () => reject(new Error('closed')));
+    });
+  });
+}
+
+// Resolves true once signed in, false if it was cancelled or failed.
+function signIn() {
+  if (!signInPending) {
+    signInPending = (async () => {
+      try {
+        const id_token = await getMicrosoftToken();
+        const res = await fetch(`${API}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id_token, trial_started_at: getLocalTrialStart() })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.token) return false;
+        setSession(data.token);
+        return true;
+      } catch(e) { return false; }
+    })();
+    signInPending.finally(() => { signInPending = null; });
+  }
+  return signInPending;
+}
+
+function paywallMessage(text) {
+  const el = document.getElementById('paywallStatus');
+  el.textContent = text;
+  el.style.display = text ? 'block' : 'none';
+}
+
+async function signInFromPaywall() {
+  paywallMessage('');
+  if (!await signIn()) { paywallMessage('Sign-in did not finish. Please try again.'); return; }
+  const access = await checkAccess();
+  if (access.granted) openAddin(access);
+  else paywallMessage('You are signed in, but no active subscription was found for this account.');
+}
+
+// The account ID travels with the payment so it is credited to this user.
+async function subscribe(url) {
+  paywallMessage('');
+  if (!currentUserId) {
+    if (!await signIn()) { paywallMessage('Please sign in so your subscription is linked to your account.'); return; }
+    const access = await checkAccess();
+    if (access.granted && access.reason !== 'error') { openAddin(access); return; }
+    paywallMessage(currentUserId ? 'You are signed in. Choose your plan again to continue to payment.' : 'Something went wrong. Please try again.');
+    return;
+  }
+  openLink(`${url}?client_reference_id=${encodeURIComponent(currentUserId)}`);
+  paywallMessage('After paying, close and reopen Sticky Notes.');
+}
 function dismissFre() { localStorage.setItem(FRE_KEY, '1'); document.getElementById('freTip').style.display = 'none'; }
 
 function showScreen(name) {
@@ -380,18 +469,25 @@ function showScreen(name) {
   if (name === 'settings') document.getElementById('settingsScreen').classList.add('vis');
 }
 
-async function checkAccess(email) {
+function getLocalTrialStart() {
+  const key = 'sn_trial_start_v2';
+  let start = localStorage.getItem(key);
+  if (!start) { start = new Date().toISOString(); localStorage.setItem(key, start); }
+  return start;
+}
+
+async function checkAccess() {
+  const start = getLocalTrialStart();
   try {
-    const token = btoa(JSON.stringify({ email, name: currentUserName, iat: Date.now() }));
-    const res = await fetch(`${API}/api/subscription`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    });
+    const res = await apiFetch('/api/subscription');
     if (!res.ok) throw new Error('Server error');
-    return await res.json();
+    const data = await res.json();
+    if (data.token) setSession(data.token);
+    if (data.user_id) currentUserId = data.user_id;
+    return data;
   } catch(e) {
-    const key = 'sn_trial_start_v2';
-    let start = localStorage.getItem(key);
-    if (!start) { start = new Date().toISOString(); localStorage.setItem(key, start); }
+    // Signed in, but the server can't be reached: don't lock out a subscriber.
+    if (e.message !== 'signed-out') return { granted: true, reason: 'error', daysLeft: 999 };
     const days = (Date.now() - new Date(start).getTime()) / (1000 * 60 * 60 * 24);
     const daysLeft = Math.max(0, Math.ceil(TRIAL_DAYS - days));
     if (days <= TRIAL_DAYS) return { granted: true, reason: 'trial', daysLeft };
@@ -545,12 +641,11 @@ async function loadFireflies() {
   // If the user opens another meeting while this request is in flight, its
   // result must not be written onto that other meeting.
   const requestKey = meetingKey;
+  banner.onclick = null;
+  banner.style.cursor = '';
   try {
-    const token = btoa(JSON.stringify({ email: currentUserEmail, name: currentUserName, iat: Date.now() }));
     const params = new URLSearchParams({ meeting_title: meetingTitle, meeting_start: meetingStart, meeting_end: meetingEnd, t: Date.now() });
-    const res = await fetch(`${API}/api/fireflies?${params}`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    });
+    const res = await apiFetch(`/api/fireflies?${params}`);
     const data = await res.json();
     if (requestKey !== meetingKey) return;
     // Items saved before exact matching have no transcriptId and may belong to
@@ -583,7 +678,17 @@ async function loadFireflies() {
       banner.className = 'ff-banner none';
       banner.textContent = 'Add action items manually or connect Fireflies to auto-import';
     }
-  } catch(e) { if (requestKey !== meetingKey) return; banner.className = 'ff-banner none'; banner.textContent = 'Add action items manually'; }
+  } catch(e) {
+    if (requestKey !== meetingKey) return;
+    if (e.message === 'signed-out') {
+      banner.className = 'ff-banner none';
+      banner.textContent = 'Use Fireflies? Click here to sign in and import your action items';
+      banner.style.cursor = 'pointer';
+      banner.onclick = async () => { if (await signIn()) { await checkAccess(); loadFireflies(); } };
+      return;
+    }
+    banner.className = 'ff-banner none'; banner.textContent = 'Add action items manually';
+  }
 }
 
 function renderActions() {
@@ -886,10 +991,7 @@ function closeSettings() {
 
 async function loadSettingsData() {
   try {
-    const token = btoa(JSON.stringify({ email: currentUserEmail, name: currentUserName, iat: Date.now() }));
-    const res = await fetch(`${API}/api/settings`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    });
+    const res = await apiFetch('/api/settings');
     const data = await res.json();
     if (data.has_fireflies) {
       document.getElementById('ffApiKeyInput').placeholder = '••••••••••••••••••••••••••• (saved)';
@@ -910,11 +1012,17 @@ async function saveFirefliesKey() {
     return;
   }
 
+  if (!getSession() && !await signIn()) {
+    status.textContent = 'Please sign in with Microsoft to save your key.';
+    status.className = 'settings-status err';
+    status.style.display = 'block';
+    return;
+  }
+
   try {
-    const token = btoa(JSON.stringify({ email: currentUserEmail, name: currentUserName, iat: Date.now() }));
-    const res = await fetch(`${API}/api/settings`, {
+    const res = await apiFetch('/api/settings', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fireflies_api_key: key })
     });
     const data = await res.json();
@@ -927,6 +1035,7 @@ async function saveFirefliesKey() {
       document.getElementById('ffApiKeyInput').placeholder = '••••••••••••••••••••••••••• (saved)';
       // Reset ffData so it re-fetches with new key
       ffData = null;
+      if (meetingKey) loadFireflies();
     } else {
       throw new Error('Save failed');
     }
@@ -935,6 +1044,13 @@ async function saveFirefliesKey() {
     status.className = 'settings-status err';
     status.style.display = 'block';
   }
+}
+
+function openAddin(access) {
+  if (access.reason === 'trial') showTrialBanner(access.daysLeft);
+  const item = Office.context.mailbox?.item;
+  if (!item) { showScreen('welcome'); return; }
+  initMeeting(item);
 }
 
 Office.onReady(async (info) => {
@@ -946,14 +1062,9 @@ Office.onReady(async (info) => {
     currentUserName = '';
   }
 
-  const access = await checkAccess(currentUserEmail);
+  const access = await checkAccess();
   if (!access.granted) { showScreen('paywall'); return; }
-  if (access.reason === 'trial') showTrialBanner(access.daysLeft);
-
-  const item = Office.context.mailbox?.item;
-  if (!item) { showScreen('welcome'); return; }
-
-  initMeeting(item);
+  openAddin(access);
 });
 </script>
 </body>

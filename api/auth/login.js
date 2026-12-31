@@ -1,61 +1,60 @@
+// api/auth/login.js
+// Exchanges a verified Microsoft ID token for a Sticky Notes session.
 const { createClient } = require('@supabase/supabase-js');
-const jwt = require('jsonwebtoken');
+const { verifyMicrosoftToken, createSession } = require('../_auth');
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_KEY
 );
 
+// The trial began when the add-in was first opened, which can be before the
+// first sign-in. Never accept a date in the future.
+function trialStartFrom(value) {
+  const t = Date.parse(value || '');
+  return new Date(Number.isNaN(t) ? Date.now() : Math.min(t, Date.now())).toISOString();
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
+  const { id_token, trial_started_at } = req.body || {};
+  if (typeof id_token !== 'string') return res.status(400).json({ error: 'Missing token' });
+
+  let account;
   try {
-    const { microsoft_token } = req.body;
-    if (!microsoft_token) return res.status(400).json({ error: 'Missing token' });
-
-    const graphResponse = await fetch('https://graph.microsoft.com/v1.0/me', {
-      headers: { Authorization: `Bearer ${microsoft_token}` }
-    });
-    if (!graphResponse.ok) return res.status(401).json({ error: 'Invalid Microsoft token' });
-
-    const msUser = await graphResponse.json();
-    const microsoft_id = msUser.id;
-    const email = msUser.mail || msUser.userPrincipalName;
-    const display_name = msUser.displayName;
-
-    let { data: user } = await supabase
-      .from('users').select('*')
-      .eq('microsoft_id', microsoft_id).single();
-
-    if (!user) {
-      const { data: newUser, error: createError } = await supabase
-        .from('users')
-        .insert({ microsoft_id, email, display_name, trial_started_at: new Date().toISOString(), subscription_status: 'trial', subscription_tier: 'pro_notetaker' })
-        .select().single();
-      if (createError) throw createError;
-      user = newUser;
-    }
-
-    const trialStart = new Date(user.trial_started_at);
-    const daysSinceTrial = (Date.now() - trialStart.getTime()) / (1000 * 60 * 60 * 24);
-    const trialExpired = daysSinceTrial > 7 && user.subscription_status === 'trial';
-
-    const sessionToken = jwt.sign(
-      { user_id: user.id, microsoft_id, email, display_name, subscription_tier: user.subscription_tier, subscription_status: trialExpired ? 'expired' : user.subscription_status },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    return res.status(200).json({
-      token: sessionToken,
-      user: { id: user.id, email, display_name, subscription_tier: user.subscription_tier, subscription_status: trialExpired ? 'expired' : user.subscription_status, trial_days_remaining: trialExpired ? 0 : Math.max(0, Math.ceil(7 - daysSinceTrial)) }
-    });
+    account = await verifyMicrosoftToken(id_token);
   } catch (err) {
-    console.error('Auth error:', err);
-    return res.status(500).json({ error: 'Authentication failed' });
+    console.error('Microsoft token rejected:', err.message);
+    return res.status(401).json({ error: 'Microsoft sign-in could not be verified' });
+  }
+
+  try {
+    const { data: existing, error: findError } = await supabase
+      .from('users').select('id').eq('microsoft_id', account.microsoft_id).maybeSingle();
+    if (findError) throw findError;
+
+    const contact = { email: account.email, display_name: account.display_name };
+    const save = existing
+      ? supabase.from('users').update(contact).eq('id', existing.id)
+      : supabase.from('users').insert({
+          microsoft_id: account.microsoft_id,
+          ...contact,
+          trial_started_at: trialStartFrom(trial_started_at),
+          subscription_status: 'trial',
+          subscription_tier: 'trial'
+        });
+    const { data: user, error: saveError } = await save.select('id, microsoft_id, email, display_name').single();
+    if (saveError) throw saveError;
+
+    return res.status(200).json({ token: createSession(user) });
+  } catch (err) {
+    console.error('Login error:', err.message || err);
+    return res.status(500).json({ error: 'Sign-in failed' });
   }
 };

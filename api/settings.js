@@ -2,27 +2,12 @@
 // Saves and retrieves user settings including Fireflies API key
 
 const { createClient } = require('@supabase/supabase-js');
-const jwt = require('jsonwebtoken');
+const { requireSession } = require('./_auth');
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_KEY
 );
-
-function verifyToken(req) {
-  const auth = req.headers.authorization;
-  if (!auth || !auth.startsWith('Bearer ')) throw new Error('No token');
-  const token = auth.split(' ')[1];
-  try {
-    return jwt.verify(token, process.env.JWT_SECRET);
-  } catch(e) {
-    try {
-      return JSON.parse(atob(token));
-    } catch(e2) {
-      throw new Error('Invalid token');
-    }
-  }
-}
 
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -31,9 +16,7 @@ module.exports = async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   let user;
-  try { user = verifyToken(req); } catch { return res.status(401).json({ error: 'Unauthorized' }); }
-
-  const email = (user.email || '').toLowerCase();
+  try { user = requireSession(req); } catch { return res.status(401).json({ error: 'Unauthorized' }); }
 
   // GET — retrieve user settings
   if (req.method === 'GET') {
@@ -41,38 +24,38 @@ module.exports = async function handler(req, res) {
       const { data, error } = await supabase
         .from('users')
         .select('fireflies_api_key')
-        .eq('email', email)
-        .single();
+        .eq('id', user.user_id)
+        .maybeSingle();
 
-      if (error && error.code !== 'PGRST116') {
-        return res.status(500).json({ error: error.message });
-      }
+      if (error) throw error;
 
       return res.status(200).json({
-        fireflies_api_key: data?.fireflies_api_key || null,
+        // Never send the key itself back; the add-in only needs to know it exists.
         has_fireflies: !!data?.fireflies_api_key
       });
     } catch(err) {
+      console.error('Settings error:', err.message || err);
       return res.status(500).json({ error: 'Failed to retrieve settings' });
     }
   }
 
   // POST — save user settings
   if (req.method === 'POST') {
-    const { fireflies_api_key } = req.body;
+    const { fireflies_api_key } = req.body || {};
 
     try {
       const { error } = await supabase
         .from('users')
-        .upsert({
-          email,
-          fireflies_api_key: fireflies_api_key || null
-        }, { onConflict: 'email' });
+        .update({ fireflies_api_key: fireflies_api_key || null })
+        .eq('id', user.user_id)
+        .select('id')
+        .single();
 
-      if (error) return res.status(500).json({ error: error.message });
+      if (error) throw error;
 
       return res.status(200).json({ success: true });
     } catch(err) {
+      console.error('Settings error:', err.message || err);
       return res.status(500).json({ error: 'Failed to save settings' });
     }
   }
