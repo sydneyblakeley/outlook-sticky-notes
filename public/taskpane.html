@@ -346,6 +346,8 @@ function hashStr(str) {
 }
 let meetingTitle = '';
 let meetingDate = '';
+let meetingStart = ''; // exact ISO start/end, used to match one specific occurrence
+let meetingEnd = '';
 let currentColor = 'yellow';
 let saveTimer = null;
 let moreOpen = false;
@@ -540,13 +542,25 @@ function clearNote() { document.getElementById('editor').innerHTML = ''; if (mee
 
 async function loadFireflies() {
   const banner = document.getElementById('ffBanner');
+  // If the user opens another meeting while this request is in flight, its
+  // result must not be written onto that other meeting.
+  const requestKey = meetingKey;
   try {
     const token = btoa(JSON.stringify({ email: currentUserEmail, name: currentUserName, iat: Date.now() }));
-    const params = new URLSearchParams({ meeting_title: meetingTitle, meeting_date: meetingDate, t: Date.now() });
+    const params = new URLSearchParams({ meeting_title: meetingTitle, meeting_start: meetingStart, meeting_end: meetingEnd, t: Date.now() });
     const res = await fetch(`${API}/api/fireflies?${params}`, {
       headers: { 'Authorization': `Bearer ${token}` }
     });
     const data = await res.json();
+    if (requestKey !== meetingKey) return;
+    // Items saved before exact matching have no transcriptId and may belong to
+    // another meeting. Clear them once the server gives a definite answer.
+    // Errors and a missing API key leave saved items alone.
+    const noItemsForMe = data.found && !(data.my_actions && data.my_actions.length);
+    if (noItemsForMe || data.reason === 'no_match') {
+      const kept = localActions.filter(a => a.source !== 'fireflies' || (a.transcriptId && !noItemsForMe));
+      if (kept.length !== localActions.length) { localActions = kept; saveLocal(); renderActions(); }
+    }
     if (data.found && data.my_actions && data.my_actions.length > 0) {
       ffData = data;
       // Refresh Fireflies-sourced items with the latest fetch rather than
@@ -556,7 +570,7 @@ async function loadFireflies() {
       const oldFF = localActions.filter(a => a.source === 'fireflies');
       const oldDoneMap = new Map(oldFF.map(a => [a.text, a.done]));
       localActions = localActions.filter(a => a.source !== 'fireflies');
-      data.my_actions.forEach(text => localActions.push({ text, done: oldDoneMap.get(text) || false, source: 'fireflies' }));
+      data.my_actions.forEach(text => localActions.push({ text, done: oldDoneMap.get(text) || false, source: 'fireflies', transcriptId: data.transcript_id }));
       saveLocal();
       banner.className = 'ff-banner ok';
       banner.textContent = `🔥 ${data.my_actions.length} action item${data.my_actions.length > 1 ? 's' : ''} imported from Fireflies`;
@@ -569,7 +583,7 @@ async function loadFireflies() {
       banner.className = 'ff-banner none';
       banner.textContent = 'Add action items manually or connect Fireflies to auto-import';
     }
-  } catch(e) { banner.className = 'ff-banner none'; banner.textContent = 'Add action items manually'; }
+  } catch(e) { if (requestKey !== meetingKey) return; banner.className = 'ff-banner none'; banner.textContent = 'Add action items manually'; }
 }
 
 function renderActions() {
@@ -781,6 +795,7 @@ function toggleMore() {
 
 function setMeetingDate(d) {
   const date = new Date(d);
+  meetingStart = date.toISOString();
   meetingDate = date.toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' });
   document.getElementById('noteDate').textContent = meetingDate;
   const minsUntil = (date - Date.now()) / 60000;
@@ -792,6 +807,9 @@ function initMeeting(item) {
   // across close/reopen (Outlook classic doesn't always fully destroy it),
   // this stops a previous meeting's Fireflies data from carrying over.
   ffData = null;
+  meetingKey = null;
+  meetingStart = '';
+  meetingEnd = '';
   const getSubject = (cb) => {
     if (item.subject && typeof item.subject.getAsync === 'function') {
       item.subject.getAsync(r => {
@@ -821,8 +839,20 @@ function initMeeting(item) {
     } else { cb(); }
   };
 
+  const getEnd = (cb) => {
+    if (item.end && typeof item.end.getAsync === 'function') {
+      item.end.getAsync(r => {
+        if (r.status === Office.AsyncResultStatus.Succeeded && r.value) meetingEnd = new Date(r.value).toISOString();
+        cb();
+      });
+    } else {
+      if (item.end instanceof Date) meetingEnd = item.end.toISOString();
+      cb();
+    }
+  };
+
   getSubject(() => {
-    getDate(() => {
+    getDate(() => getEnd(() => {
       if (item.itemId) {
         meetingKey = 'mtg_' + hashStr(item.itemId);
       } else {
@@ -831,7 +861,7 @@ function initMeeting(item) {
       loadLocal();
       loadFireflies();
       showScreen('app');
-    });
+    }));
   });
 }
 
