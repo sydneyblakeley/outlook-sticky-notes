@@ -68,20 +68,26 @@ async function finishSignIn(result) {
 
 const result = new URLSearchParams(location.hash.slice(1));
 const returning = result.has('code') || result.has('error');
-// The code is single-use; take it out of the address bar straight away.
-if (returning) history.replaceState(null, '', REDIRECT_URI);
 
-Office.onReady(async () => {
+// Office.js normally answers at once. If it doesn't, say so instead of hanging.
+const officeReady = () => Promise.race([
+  Office.onReady(),
+  new Promise((_, reject) => setTimeout(() => reject(new Error('Outlook did not respond. Close this window and try again.')), 15000))
+]);
+
+// Note: Office.js removes history.replaceState, so don't call it on this page.
+(async () => {
   try {
-    if (!returning) return await startSignIn();
+    if (!returning) { await officeReady(); return await startSignIn(); }
     show('Signing you in…');
     const idToken = await finishSignIn(result);
+    await officeReady();
     Office.context.ui.messageParent(JSON.stringify({ type: 'sn-signin', idToken }));
     show('Signed in. You can close this window.');
   } catch (e) {
     show(e.message || 'Sign-in failed. Close this window and try again.');
   }
-});
+})();
 </script>
 </body>
 </html>
