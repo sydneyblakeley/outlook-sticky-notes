@@ -123,39 +123,50 @@ function parseActionItems(actionItemsText, userEmail, userDisplayName) {
   return { mine, all };
 }
 
-function findBestMatch(transcripts, meetingTitle, meetingDate) {
-  if (!transcripts || !transcripts.length) return null;
+// Lowercase, drop reply/forward/cancel prefixes and punctuation, so
+// "Canceled: MVHS Check-In" and "MVHS check in" compare as the same title.
+function normalizeTitle(title) {
+  return (title || '')
+    .toLowerCase()
+    .replace(/^(\s*(re|fw|fwd|canceled|cancelled|updated)\s*:\s*)+/, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
 
-  const titleLower = (meetingTitle || '').toLowerCase();
-  const targetDate = meetingDate ? new Date(meetingDate) : null;
-  const titleWords = titleLower.split(' ').filter(w => w.length > 3);
+const EARLY_JOIN_MS = 15 * 60 * 1000;
+const DEFAULT_LENGTH_MS = 60 * 60 * 1000;
 
-  const scored = transcripts.map(t => {
-    let titleScore = 0;
-    let dateScore = 0;
-    const tTitle = (t.title || '').toLowerCase();
-    const tDate = t.dateString ? new Date(t.dateString) : null;
+// The time span a recording must have started in to belong to this meeting:
+// from 15 minutes before the scheduled start until the scheduled end.
+function getMeetingWindow(meetingStart, meetingEnd) {
+  const start = Date.parse(meetingStart || '');
+  if (Number.isNaN(start)) return null;
+  let end = Date.parse(meetingEnd || '');
+  if (Number.isNaN(end) || end <= start) end = start + DEFAULT_LENGTH_MS;
+  return { start, from: start - EARLY_JOIN_MS, to: end };
+}
 
-    titleWords.forEach(word => { if (tTitle.includes(word)) titleScore += 2; });
+function transcriptTime(t) {
+  const fromString = Date.parse(t.dateString || '');
+  return Number.isNaN(fromString) ? Number(t.date) : fromString;
+}
 
-    if (targetDate && tDate) {
-      const daysDiff = Math.abs((targetDate - tDate) / (1000 * 60 * 60 * 24));
-      if (daysDiff < 1) dateScore += 10;
-      else if (daysDiff < 3) dateScore += 5;
-      else if (daysDiff < 7) dateScore += 2;
-    }
+// A transcript belongs to this meeting only if BOTH the title is the same and
+// the recording started during this meeting's own time slot. Title alone is not
+// enough: every occurrence of a recurring meeting shares one title. No match is
+// always better than showing another meeting's action items.
+function findBestMatch(transcripts, meetingTitle, window) {
+  const title = normalizeTitle(meetingTitle);
+  if (!title || !window) return null;
 
-    return { transcript: t, score: titleScore + dateScore, titleScore };
+  const matches = (transcripts || []).filter(t => {
+    const time = transcriptTime(t);
+    return normalizeTitle(t.title) === title && time >= window.from && time < window.to;
   });
 
-  scored.sort((a, b) => b.score - a.score);
-  const best = scored[0];
-  // Date proximity alone (even same-day, worth +10) must not be enough on
-  // its own — otherwise any meeting recorded that same day can win purely
-  // by date and pull in a completely unrelated transcript. Require at
-  // least one real title word match before accepting any candidate.
-  if (!best || best.titleScore === 0) return null;
-  return best.score > 6 ? best.transcript : null;
+  matches.sort((a, b) =>
+    Math.abs(transcriptTime(a) - window.start) - Math.abs(transcriptTime(b) - window.start));
+  return matches[0] || null;
 }
 
 module.exports = async function handler(req, res) {
@@ -171,8 +182,12 @@ module.exports = async function handler(req, res) {
 
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
 
-  const { meeting_title, meeting_date } = req.query;
+  const { meeting_title, meeting_start, meeting_end } = req.query;
   if (!meeting_title) return res.status(400).json({ error: 'Missing meeting_title' });
+
+  // Without an exact start time, one occurrence can't be told from another.
+  const window = getMeetingWindow(meeting_start, meeting_end);
+  if (!window) return res.status(200).json({ found: false, reason: 'no_start_time' });
 
   try {
     const email = (user.email || '').toLowerCase();
@@ -203,8 +218,8 @@ module.exports = async function handler(req, res) {
     }
 
     const searchQuery = `
-      query {
-        transcripts(limit: 20) {
+      query($fromDate: DateTime, $toDate: DateTime) {
+        transcripts(fromDate: $fromDate, toDate: $toDate, limit: 50) {
           id
           title
           date
@@ -234,7 +249,13 @@ module.exports = async function handler(req, res) {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
       },
-      body: JSON.stringify({ query: searchQuery })
+      body: JSON.stringify({
+        query: searchQuery,
+        variables: {
+          fromDate: new Date(window.from).toISOString(),
+          toDate: new Date(window.to).toISOString()
+        }
+      })
     });
 
     if (!ffResponse.ok) {
@@ -242,12 +263,18 @@ module.exports = async function handler(req, res) {
     }
 
     const ffData = await ffResponse.json();
-    const transcripts = ffData?.data?.transcripts || [];
+    // GraphQL reports failures inside a 200 response. Don't mistake one for
+    // "this meeting has no transcript".
+    if (ffData.errors?.length || !Array.isArray(ffData?.data?.transcripts)) {
+      console.error('Fireflies query error:', JSON.stringify(ffData.errors || null));
+      return res.status(200).json({ found: false, reason: 'Fireflies API error' });
+    }
+    const transcripts = ffData.data.transcripts;
 
-    const match = findBestMatch(transcripts, meeting_title, meeting_date);
+    const match = findBestMatch(transcripts, meeting_title, window);
 
     if (!match) {
-      return res.status(200).json({ found: false, reason: 'No matching meeting found in Fireflies' });
+      return res.status(200).json({ found: false, reason: 'no_match' });
     }
 
     const { mine, all } = parseActionItems(
